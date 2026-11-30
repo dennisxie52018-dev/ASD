@@ -84,6 +84,11 @@ body{background:var(--bg);color:var(--fg);font-family:var(--ui);-webkit-tap-high
 .cell.dragging{opacity:.3}
 .cell.drop{outline:4px dashed var(--accent);outline-offset:3px;transform:scale(.96)}
 .cell.ghost{position:fixed;z-index:60;pointer-events:none;margin:0;opacity:.95;box-shadow:0 12px 28px rgba(0,0,0,.35);transform:scale(1.06);transition:none}
+.zone.zdrop{outline:3px dashed var(--accent);outline-offset:4px;border-radius:10px}
+.zone{grid-auto-flow:row dense}
+.cell.placed{grid-column:var(--c);grid-row:var(--r)}
+.zone h3{grid-row:1}
+.spacer{grid-column:1;aspect-ratio:1/0.78;visibility:hidden;pointer-events:none}
 .cell.add{background:transparent;border:3px dashed var(--muted);color:var(--fg);box-shadow:none}
 .cell.add .em{font-size:44px}
 .empty{grid-column:1/-1;color:var(--muted);font-size:17px;line-height:1.6;padding:12px 4px;max-width:46ch}
@@ -121,6 +126,7 @@ body{background:var(--bg);color:var(--fg);font-family:var(--ui);-webkit-tap-high
   .grid{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
   .zones{grid-template-columns:repeat(3,minmax(0,1fr))}
   .zone,.zone.z-other,.zone.z-obj{grid-column:1/-1}
+  .cell.placed{grid-column:auto;grid-row:auto}
   .zone.z-verb::before{display:none}
   .pos-mid{grid-column:2}.pos-right{grid-column:3}
 }
@@ -362,14 +368,35 @@ function bindPress(el,fn){
 }
 /* ---------- drag to swap (edit mode only, so a child's slip never rearranges cards) ---------- */
 let catOrder=lsGet("aac-catorder")||{};
-function catItems(cat){
-  const labels=[...new Set(D[cat].items.map(i=>i[0]))];
-  const saved=(catOrder[cat]||[]).filter(l=>labels.includes(l));
-  return saved.concat(labels.filter(l=>!saved.includes(l)));
+let place=lsGet("aac-place")||{};                 // 我的頁面: key -> {z:zone, c:column, r:row}
+for(const k in place){ if(!place[k]||typeof place[k]!=="object") delete place[k]; }
+const typeZone=t=>t==="people"?"subj":t==="verb"?"verb":t==="noun"?"obj":"other";
+const ZSPAN={subj:3,verb:4,obj:7,other:7};
+const DEFAULT_CELL={"b:core:不":{z:"other",c:1,r:1},"b:core:再一次":{z:"other",c:4,r:1},"b:core:是":{z:"other",c:7,r:1}};
+const narrow=()=>matchMedia("(max-width:640px)").matches;
+function posOf(k){ return place[k]||DEFAULT_CELL[k]||null; }
+function zoneOfKey(k){ const p=posOf(k), it=resolve(k); return p?p.z:typeZone(it?it.type:"misc"); }
+function savePlace(){ lsSet("aac-place",place); }
+function zoneGeom(zid){
+  const z=document.querySelector('.zone[data-zid="'+zid+'"]'), wrap=document.querySelector(".zones");
+  if(!z||!wrap) return null;
+  const cell=wrap.querySelector(".cell"), gap=10;
+  const cs=(wrap.getBoundingClientRect().width+gap)/7;
+  const rs=(cell?cell.getBoundingClientRect().height:cs*0.78)+gap;
+  return {z,left:z.getBoundingClientRect().left,top:z.querySelector("h3").getBoundingClientRect().bottom+gap,cs,rs};
 }
-function bindDrag(el,id,zone,onTap,onDrop){
+function freezeMine(){                       // write down where every card is now, so nothing jumps
+  document.querySelectorAll(".zone[data-zid]").forEach(z=>{
+    const g=zoneGeom(z.dataset.zid);
+    z.querySelectorAll(".cell[data-dk]").forEach(c=>{
+      const r=c.getBoundingClientRect();
+      place[c.dataset.dk]={z:z.dataset.zid,c:Math.round((r.left-g.left)/g.cs)+1,r:Math.max(1,Math.round((r.top-g.top)/g.rs)+1)};
+    });
+  });
+}
+function bindDrag(el,id,zone,onTap,onDrop,onDropZone){
   el.dataset.dk=id; el.dataset.dz=zone;
-  let pid=null,x0=0,y0=0,ox=0,oy=0,moved=false,ghost=null,over=null;
+  let pid=null,x0=0,y0=0,ox=0,oy=0,moved=false,ghost=null,over=null,overZ=null;
   el.addEventListener("pointerdown",e=>{
     if(e.button>0) return;
     pid=e.pointerId;x0=e.clientX;y0=e.clientY;moved=false;
@@ -391,14 +418,18 @@ function bindDrag(el,id,zone,onTap,onDrop){
     const t=document.elementFromPoint(e.clientX,e.clientY), c=t&&t.closest(".cell[data-dk]");
     const ok=(c&&c!==el&&c.dataset.dz===zone)?c:null;
     if(over!==ok){ if(over)over.classList.remove("drop"); over=ok; if(over)over.classList.add("drop"); }
+    const zEl=(!ok&&onDropZone&&t)?t.closest(".zone[data-zid]"):null;
+    if(overZ!==zEl){ if(overZ)overZ.classList.remove("zdrop"); overZ=zEl; if(overZ)overZ.classList.add("zdrop"); }
   });
   const end=e=>{
     if(e.pointerId!==pid) return;
     pid=null; el.classList.remove("hit","dragging");
     if(ghost){ghost.remove();ghost=null;}
-    const target=over; if(over){over.classList.remove("drop");over=null;}
+    const target=over, tz=overZ;
+    if(over){over.classList.remove("drop");over=null;}
+    if(overZ){overZ.classList.remove("zdrop");overZ=null;}
     if(e.type!=="pointerup") return;
-    if(moved){ if(target) onDrop(target.dataset.dk); } else onTap();
+    if(moved){ if(target) onDrop(target.dataset.dk); else if(tz) onDropZone(tz.dataset.zid,e.clientX,e.clientY); } else onTap();
   };
   el.addEventListener("pointerup",end);
   el.addEventListener("pointercancel",end);
@@ -406,7 +437,20 @@ function bindDrag(el,id,zone,onTap,onDrop){
 }
 function swapMine(a,b){
   const i=order.indexOf(a), j=order.indexOf(b); if(i<0||j<0) return;
-  order[i]=b; order[j]=a; saveOrder(); renderGrid();
+  if(narrow()){ order[i]=b; order[j]=a; const pa=place[a],pb=place[b]; if(pb)place[a]={...pb,z:pb.z}; else delete place[a]; if(pa)place[b]=pa; else delete place[b]; }
+  else { freezeMine(); const pa=place[a]; place[a]=place[b]; place[b]=pa; }
+  savePlace(); saveOrder(); renderGrid();
+}
+function moveMine(a,zid,x,y){                // dropped on an empty cell: the card goes exactly there
+  if(narrow()){ const i=order.indexOf(a); order.splice(i,1); order.push(a); place[a]={z:zid}; savePlace(); saveOrder(); renderGrid(); return; }
+  freezeMine();
+  const g=zoneGeom(zid); if(!g) return;
+  const c=Math.min(ZSPAN[zid],Math.max(1,Math.floor((x-g.left)/g.cs)+1));
+  const r=Math.max(1,Math.floor((y-g.top)/g.rs)+1);
+  const other=Object.keys(place).find(k=>k!==a&&place[k].z===zid&&place[k].c===c&&place[k].r===r);
+  if(other){ const pa=place[a]; place[a]=place[other]; place[other]=pa; }
+  else place[a]={z:zid,c,r};
+  savePlace(); saveOrder(); renderGrid();
 }
 function swapCat(a,b){
   const list=catItems(current), i=list.indexOf(a), j=list.indexOf(b); if(i<0||j<0) return;
@@ -417,7 +461,7 @@ function badge(b,cls,txt){const s=document.createElement("span");s.className="ba
 function renderGrid(){
   grid.innerHTML="";
   $("editHint").textContent = current==="mine"
-    ? "編輯中：按住圖卡拖到同一區的另一張上就能交換位置；按 ✕ 移除，按「＋」加入自己的詞。"
+    ? "編輯中：按住圖卡拖到另一張上會交換位置，拖到任何空白格就會放在那一格；按 ✕ 移除，按「＋」加入自己的詞。"
     : "編輯中：按住圖卡拖到另一張上就能交換位置；點一下加到「我的頁面」（★ 表示已加入）。";
   $("resetBtn").hidden=false;
   $("resetBtn").textContent = current==="mine" ? "恢復預設圖卡" : "恢復預設排列";
@@ -450,33 +494,38 @@ function renderMine(){
     // 主詞 | 動作 | 受詞 side by side, 其他 across the bottom (like the original board)
     // 主詞 left | 動作 right; 受詞 its own row; bottom row: 不 left, 再一次 middle, 是 right
     const Z=[["subj","主詞・誰","people",3],["verb","動作・做什麼","verb",4],["obj","受詞・什麼","noun",7],["other","其他","misc",7]];
-    const zoneOf=t=>t==="people"?"subj":t==="verb"?"verb":t==="noun"?"obj":"other";
     const wrap=document.createElement("div");wrap.className="zones";
     const els={};
     Z.forEach(([id,name,col,n])=>{
-      const z=document.createElement("section");z.className="zone z-"+id;z.style.setProperty("--span",n);
+      const z=document.createElement("section");z.className="zone z-"+id;z.style.setProperty("--span",n);z.dataset.zid=id;
       const h=document.createElement("h3");h.innerHTML=`<i class="c-${col}" aria-hidden="true"></i>`;h.append(name);
       z.appendChild(h);els[id]=z;wrap.appendChild(z);
     });
+    const used={subj:0,verb:0,obj:0,other:0}, count={subj:0,verb:0,obj:0,other:0};
     items.forEach(item=>{
       const b=cellEl(item,false);
       if(editing){
         badge(b,"del","✕");
         b.setAttribute("aria-label","移除 "+item.label);
-        bindDrag(b,item.key,zoneOf(item.type),()=>{
-          order.splice(order.indexOf(item.key),1);
+        bindDrag(b,item.key,"mine",()=>{
+          order.splice(order.indexOf(item.key),1); delete place[item.key]; savePlace();
           if(item.key.startsWith("c:")) removeWord(item.key.slice(2));
           saveOrder(); renderGrid();
-        },to=>swapMine(item.key,to));
+        },to=>swapMine(item.key,to),(z,x,y)=>moveMine(item.key,z,x,y));
       } else bindPress(b,()=>tap(b,item));
-      els[zoneOf(item.type)].appendChild(b);
+      const p=posOf(item.key), z=zoneOfKey(item.key);
+      if(p&&p.c){ b.classList.add("placed"); b.style.setProperty("--c",Math.min(p.c,ZSPAN[z])); b.style.setProperty("--r",p.r+1); used[z]=Math.max(used[z],p.r); }
+      count[z]++;
+      els[z].appendChild(b);
     });
-    // bottom row with up to 3 cards: left / middle / right, in the order they are arranged
-    const others=[...els.other.querySelectorAll(".cell")];
-    const SLOTS={1:["pos-mid"],2:["pos-left","pos-right"],3:["pos-left","pos-mid","pos-right"]}[others.length];
-    if(SLOTS) others.forEach((c,i)=>c.classList.add(SLOTS[i]));
-    if(editing) els.other.appendChild(addCell());
-    if(els.other.children.length===1) els.other.remove();
+    if(editing){
+      els.other.appendChild(addCell()); count.other++;
+      // one empty row under every area, so cards can be dropped into blank space
+      Object.entries(els).forEach(([id,z])=>{
+        const rows=Math.max(used[id],Math.ceil(count[id]/ZSPAN[id]));
+        const sp=document.createElement("div"); sp.className="spacer"; sp.style.gridRow=String(rows+2); z.appendChild(sp);
+      });
+    } else Object.entries(els).forEach(([id,z])=>{ if(!count[id] && (id==="obj"||id==="other")) z.remove(); });
     grid.appendChild(wrap);
   } else grid.appendChild(addCell());
   if(!items.length){
@@ -487,7 +536,7 @@ function renderMine(){
 }
 
 function setEditing(v){
-  editing=v;
+  editing=v; document.body.classList.toggle("editing",v);
   $("editBtn").classList.toggle("editing",v);
   $("editBtn").setAttribute("aria-pressed",v);
   $("editbar").hidden=!v;
@@ -503,7 +552,7 @@ $("doneBtn").onclick=()=>setEditing(false);
     clearTimeout(armed); armed=null;
     if(current!=="mine"){ delete catOrder[current]; lsSet("aac-catorder",catOrder); renderGrid(); return; }
     const keep=order.filter(k=>k.startsWith("c:"));   // 自己新增的詞保留在後面
-    order=DEFAULT_ORDER.concat(keep); saveOrder(); renderGrid();
+    order=DEFAULT_ORDER.concat(keep); place={}; savePlace(); saveOrder(); renderGrid();
   };
 })();
 
@@ -610,7 +659,7 @@ renderCats();renderGrid();renderStrip();
 
 
 $("exportBtn").onclick=()=>{
-  const blob=new Blob([JSON.stringify({app:"aac-board",v:1,order,words},null,1)],{type:"application/json"});
+  const blob=new Blob([JSON.stringify({app:"aac-board",v:2,order,words,place},null,1)],{type:"application/json"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);
   a.download="我的頁面備份-"+new Date().toISOString().slice(0,10)+".json";
   document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
@@ -621,7 +670,7 @@ $("importFile").onchange=e=>{
   const r=new FileReader();
   r.onload=()=>{
     try{const d=JSON.parse(r.result); if(!Array.isArray(d.order)||typeof d.words!=="object") throw 0;
-      order=d.order; words=d.words; saveLocal(); current="mine"; renderCats(); renderGrid();
+      order=d.order; words=d.words; place=d.place||{}; savePlace(); saveLocal(); current="mine"; renderCats(); renderGrid();
       $("saveState").textContent="已還原備份 ✅";
     }catch(_){ $("saveState").textContent="⚠️ 這個檔案不是溝通板的備份"; }
     e.target.value="";
