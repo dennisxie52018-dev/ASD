@@ -81,6 +81,9 @@ body{background:var(--bg);color:var(--fg);font-family:var(--ui);-webkit-tap-high
 .zone.z-obj,.zone.z-other{grid-column:1/-1;padding-top:12px;border-top:2px dashed var(--line)}
 .zone.z-other{grid-auto-flow:row dense}
 .pos-left{grid-column:1}.pos-mid{grid-column:4}.pos-right{grid-column:7}
+.cell.dragging{opacity:.3}
+.cell.drop{outline:4px dashed var(--accent);outline-offset:3px;transform:scale(.96)}
+.cell.ghost{position:fixed;z-index:60;pointer-events:none;margin:0;opacity:.95;box-shadow:0 12px 28px rgba(0,0,0,.35);transform:scale(1.06);transition:none}
 .cell.add{background:transparent;border:3px dashed var(--muted);color:var(--fg);box-shadow:none}
 .cell.add .em{font-size:44px}
 .empty{grid-column:1/-1;color:var(--muted);font-size:17px;line-height:1.6;padding:12px 4px;max-width:46ch}
@@ -213,7 +216,7 @@ const D = {
     ["聽","👂","verb"],["畫畫","🖍️","verb"],["看書","📖","verb"],["唱歌","🎤","verb"],["跳","🦘","verb"],["爬","🧗","verb"],
     ["推","🫸","verb"],["拉","🫷","verb"],["丟","🤾","verb"],["放","🫳","verb"],["倒","🫗","verb"],["擦","🧽","verb"],
     ["剪","✂️","verb"],["黏","🩹","verb"],["等","⏳","verb"],["找","🔍","verb"],["上去","⬆️","verb"],["下來","⬇️","verb"],
-    ["出去","🚪","verb"],["回家","🏠","verb"]]},
+    ["出去","🏞️","verb"],["出門","🚪","verb"],["回家","🏠","verb"]]},
   food:{name:"食物",icon:"🍎",items:[
     ["水","💧","noun"],["牛奶","🥛","noun"],["果汁","🧃","noun"],["飯","🍚","noun"],["麵","🍜","noun"],["麵包","🍞","noun"],
     ["蘋果","🍎","noun"],["香蕉","🍌","noun"],["餅乾","🍪","noun"],["糖果","🍬","noun"],["雞蛋","🥚","noun"],["冰淇淋","🍦","noun"],["水餃","🥟","noun"],["點心","🧁","noun"]]},
@@ -234,7 +237,7 @@ const D = {
 };
 const TYPES=[["people","人物（主詞）"],["verb","動作"],["noun","東西・地方（受詞）"],["desc","形容・感覺"],["social","社交"],["neg","否定"],["phrase","整句"],["misc","其他"]];
 // 預設「我的頁面」= 使用者最初截圖裡的 17 個詞
-const DEFAULT_ORDER=["b:core:我","b:people:老師","b:verbs:吃","b:verbs:睡覺","b:people:媽媽","b:people:爸爸","b:verbs:玩","b:verbs:收","b:verbs:打開","b:core:幫忙","b:verbs:走","b:things:車子","b:core:再一次","b:things:書","b:core:不","b:places:家","b:core:是"];
+const DEFAULT_ORDER=["b:core:我","b:people:老師","b:verbs:吃","b:verbs:睡覺","b:people:媽媽","b:people:爸爸","b:verbs:玩","b:verbs:收","b:verbs:打開","b:core:幫忙","b:verbs:走","b:verbs:出門","b:things:車子","b:core:不","b:things:書","b:core:再一次","b:places:家","b:core:是"];
 const OLD_DEFAULT=["b:core:我","b:core:要","b:core:不要","b:core:幫忙","b:core:再一次","b:core:完成了","b:verbs:吃","b:verbs:喝","b:verbs:上廁所","b:food:水","b:people:媽媽","b:feel:不舒服"];
 const DV=2; // bump to push a new default set once to everyone; custom words are kept
 const withDefaults=o=>DEFAULT_ORDER.concat((o||[]).filter(k=>k.startsWith("c:")));
@@ -357,25 +360,78 @@ function bindPress(el,fn){
   el.addEventListener("pointercancel",end);
   el.addEventListener("click",e=>{ if(e.detail===0) fn(); }); // keyboard Enter/Space
 }
+/* ---------- drag to swap (edit mode only, so a child's slip never rearranges cards) ---------- */
+let catOrder=lsGet("aac-catorder")||{};
+function catItems(cat){
+  const labels=[...new Set(D[cat].items.map(i=>i[0]))];
+  const saved=(catOrder[cat]||[]).filter(l=>labels.includes(l));
+  return saved.concat(labels.filter(l=>!saved.includes(l)));
+}
+function bindDrag(el,id,zone,onTap,onDrop){
+  el.dataset.dk=id; el.dataset.dz=zone;
+  let pid=null,x0=0,y0=0,ox=0,oy=0,moved=false,ghost=null,over=null;
+  el.addEventListener("pointerdown",e=>{
+    if(e.button>0) return;
+    pid=e.pointerId;x0=e.clientX;y0=e.clientY;moved=false;
+    try{el.setPointerCapture(pid)}catch(_){}
+    el.classList.add("hit");
+  });
+  el.addEventListener("pointermove",e=>{
+    if(e.pointerId!==pid) return;
+    if(!moved){
+      if(Math.hypot(e.clientX-x0,e.clientY-y0)<12) return;
+      moved=true; el.classList.remove("hit");
+      const r=el.getBoundingClientRect(); ox=x0-r.left; oy=y0-r.top;
+      ghost=el.cloneNode(true); ghost.classList.add("ghost"); ghost.removeAttribute("data-dk");
+      Object.assign(ghost.style,{left:r.left+"px",top:r.top+"px",width:r.width+"px",height:r.height+"px"});
+      document.body.appendChild(ghost); el.classList.add("dragging");
+    }
+    ghost.style.left=(e.clientX-ox)+"px"; ghost.style.top=(e.clientY-oy)+"px";
+    if(e.clientY<36) window.scrollBy(0,-12); else if(e.clientY>innerHeight-36) window.scrollBy(0,12);
+    const t=document.elementFromPoint(e.clientX,e.clientY), c=t&&t.closest(".cell[data-dk]");
+    const ok=(c&&c!==el&&c.dataset.dz===zone)?c:null;
+    if(over!==ok){ if(over)over.classList.remove("drop"); over=ok; if(over)over.classList.add("drop"); }
+  });
+  const end=e=>{
+    if(e.pointerId!==pid) return;
+    pid=null; el.classList.remove("hit","dragging");
+    if(ghost){ghost.remove();ghost=null;}
+    const target=over; if(over){over.classList.remove("drop");over=null;}
+    if(e.type!=="pointerup") return;
+    if(moved){ if(target) onDrop(target.dataset.dk); } else onTap();
+  };
+  el.addEventListener("pointerup",end);
+  el.addEventListener("pointercancel",end);
+  el.addEventListener("click",e=>{ if(e.detail===0) onTap(); });
+}
+function swapMine(a,b){
+  const i=order.indexOf(a), j=order.indexOf(b); if(i<0||j<0) return;
+  order[i]=b; order[j]=a; saveOrder(); renderGrid();
+}
+function swapCat(a,b){
+  const list=catItems(current), i=list.indexOf(a), j=list.indexOf(b); if(i<0||j<0) return;
+  list[i]=b; list[j]=a; catOrder[current]=list; lsSet("aac-catorder",catOrder); renderGrid();
+}
 function badge(b,cls,txt){const s=document.createElement("span");s.className="badge "+cls;s.textContent=txt;s.setAttribute("aria-hidden","true");b.appendChild(s);}
 
 function renderGrid(){
   grid.innerHTML="";
   $("editHint").textContent = current==="mine"
-    ? "編輯中：按 ✕ 移除圖卡，按「＋ 新增」加入自己的詞或照片。"
-    : "編輯中：按圖卡加到「我的頁面」（★ 表示已加入），再按一次取消。";
-  $("resetBtn").hidden = current!=="mine";
+    ? "編輯中：按住圖卡拖到同一區的另一張上就能交換位置；按 ✕ 移除，按「＋」加入自己的詞。"
+    : "編輯中：按住圖卡拖到另一張上就能交換位置；點一下加到「我的頁面」（★ 表示已加入）。";
+  $("resetBtn").hidden=false;
+  $("resetBtn").textContent = current==="mine" ? "恢復預設圖卡" : "恢復預設排列";
   if(current==="mine"){ renderMine(); return; }
   const isP=current==="phrases";
   grid.className="grid"+(isP?" phrases":"");
-  D[current].items.forEach(([label])=>{
+  catItems(current).forEach(label=>{
     const key=`b:${current}:${label}`, item=builtin(key);
     const b=cellEl(item,isP);
     if(editing){
       const on=order.includes(key);
       badge(b,on?"on":"",on?"★":"☆");
       b.setAttribute("aria-label",(on?"從我的頁面移除 ":"加到我的頁面 ")+label);
-      bindPress(b,()=>{ const i=order.indexOf(key); if(i>=0)order.splice(i,1); else order.push(key); saveOrder(); renderGrid(); });
+      bindDrag(b,label,"cat",()=>{ const i=order.indexOf(key); if(i>=0)order.splice(i,1); else order.push(key); saveOrder(); renderGrid(); },to=>swapCat(label,to));
     } else bindPress(b,()=>tap(b,item));
     grid.appendChild(b);
   });
@@ -394,7 +450,6 @@ function renderMine(){
     // 主詞 | 動作 | 受詞 side by side, 其他 across the bottom (like the original board)
     // 主詞 left | 動作 right; 受詞 its own row; bottom row: 不 left, 再一次 middle, 是 right
     const Z=[["subj","主詞・誰","people",3],["verb","動作・做什麼","verb",4],["obj","受詞・什麼","noun",7],["other","其他","misc",7]];
-    const POS={"b:core:不":"pos-left","b:core:再一次":"pos-mid","b:core:是":"pos-right"};
     const zoneOf=t=>t==="people"?"subj":t==="verb"?"verb":t==="noun"?"obj":"other";
     const wrap=document.createElement("div");wrap.className="zones";
     const els={};
@@ -408,15 +463,18 @@ function renderMine(){
       if(editing){
         badge(b,"del","✕");
         b.setAttribute("aria-label","移除 "+item.label);
-        bindPress(b,()=>{
+        bindDrag(b,item.key,zoneOf(item.type),()=>{
           order.splice(order.indexOf(item.key),1);
           if(item.key.startsWith("c:")) removeWord(item.key.slice(2));
           saveOrder(); renderGrid();
-        });
+        },to=>swapMine(item.key,to));
       } else bindPress(b,()=>tap(b,item));
-      if(POS[item.key]) b.classList.add(POS[item.key]);
-      els[POS[item.key]?"other":zoneOf(item.type)].appendChild(b);
+      els[zoneOf(item.type)].appendChild(b);
     });
+    // bottom row with up to 3 cards: left / middle / right, in the order they are arranged
+    const others=[...els.other.querySelectorAll(".cell")];
+    const SLOTS={1:["pos-mid"],2:["pos-left","pos-right"],3:["pos-left","pos-mid","pos-right"]}[others.length];
+    if(SLOTS) others.forEach((c,i)=>c.classList.add(SLOTS[i]));
     if(editing) els.other.appendChild(addCell());
     if(els.other.children.length===1) els.other.remove();
     grid.appendChild(wrap);
@@ -441,8 +499,9 @@ $("doneBtn").onclick=()=>setEditing(false);
 (function(){
   const r=$("resetBtn"); let armed=null;
   r.onclick=()=>{
-    if(!armed){ r.textContent="再按一次確認恢復"; armed=setTimeout(()=>{armed=null;r.textContent="恢復預設圖卡";},3000); return; }
-    clearTimeout(armed); armed=null; r.textContent="恢復預設圖卡";
+    if(!armed){ r.textContent="再按一次確認恢復"; armed=setTimeout(()=>{armed=null;r.textContent=current==="mine"?"恢復預設圖卡":"恢復預設排列";},3000); return; }
+    clearTimeout(armed); armed=null;
+    if(current!=="mine"){ delete catOrder[current]; lsSet("aac-catorder",catOrder); renderGrid(); return; }
     const keep=order.filter(k=>k.startsWith("c:"));   // 自己新增的詞保留在後面
     order=DEFAULT_ORDER.concat(keep); saveOrder(); renderGrid();
   };
@@ -538,6 +597,12 @@ $("rate").onchange=e=>lsSet("aac-rate",e.target.value);
   const o=lsGet("aac-order");
   if(Array.isArray(o)) order = lsGet("aac-dv")===DV ? o : withDefaults(o);
   lsSet("aac-dv",DV);
+  if(!lsGet("aac-mig3")){            // add 出門 to existing boards once; put 不 before 再一次
+    if(!order.includes("b:verbs:出門")){ const i=order.indexOf("b:verbs:走"); if(i>=0) order.splice(i+1,0,"b:verbs:出門"); else order.push("b:verbs:出門"); }
+    const a=order.indexOf("b:core:再一次"), b=order.indexOf("b:core:不");
+    if(a>=0&&b>=0&&a<b){ order[a]="b:core:不"; order[b]="b:core:再一次"; }
+    lsSet("aac-order",order); lsSet("aac-mig3",true);
+  }
   const w=lsGet("aac-words"); if(w&&typeof w==="object")words=w;
 })();
 sentence=["我","要","喝","水"];
