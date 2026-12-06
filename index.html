@@ -269,15 +269,34 @@ function pickVoice(){
   voice = vs.find(v=>/zh[-_]TW/i.test(v.lang)) || vs.find(v=>/zh[-_](HK|Hant)/i.test(v.lang)) || vs.find(v=>/^zh/i.test(v.lang)) || null;
 }
 if(synth){ pickVoice(); synth.onvoiceschanged=pickVoice; }
+let lastUtter=null, speechOK=false;
 function say(text){
   if(!synth||!text) return;
-  synth.cancel();
+  if(!voice) pickVoice();                        // iPad sometimes loads voices late
+  try{ if(synth.paused) synth.resume(); }catch(_){}
+  if(synth.speaking||synth.pending) synth.cancel();
   const u=new SpeechSynthesisUtterance(text);
   u.lang = voice ? voice.lang : "zh-TW";
   if(voice) u.voice=voice;
   u.rate=parseFloat($("rate").value)||0.85;
+  u.volume=1;
+  u.onstart=()=>{ u._started=true; speechOK=true; $("warn").hidden=true; };
+  u.onerror=e=>{ if(e.error==="interrupted"||e.error==="canceled") return;
+    $("warn").textContent="沒有聲音（"+e.error+"）：請把 iPad 音量調大、關閉靜音，或到 設定→輔助使用→朗讀內容 下載中文語音。"; $("warn").hidden=false; };
+  lastUtter=u;                                    // keep a reference so Safari does not drop it
   synth.speak(u);
+  // iPad: if speech never started (e.g. stuck after the app was in the background), reset once and retry
+  setTimeout(()=>{ if(lastUtter===u && !u._started && !synth.speaking){ try{synth.cancel();}catch(_){} synth.speak(u); } },700);
 }
+// first touch anywhere "wakes up" speech on iPad, so the first card always speaks
+function wakeSpeech(){
+  if(!synth) return;
+  try{ const w=new SpeechSynthesisUtterance(" "); w.volume=0; w.lang="zh-TW"; synth.speak(w); }catch(_){}
+  document.removeEventListener("touchend",wakeSpeech,true); document.removeEventListener("click",wakeSpeech,true);
+}
+document.addEventListener("touchend",wakeSpeech,true);
+document.addEventListener("click",wakeSpeech,true);
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden&&synth){ try{synth.cancel();synth.resume();}catch(_){} } });
 
 /* ---------- data helpers ---------- */
 function builtin(key){
@@ -399,6 +418,11 @@ function freezeMine(){                       // write down where every card is n
       place[c.dataset.dk]={z:z.dataset.zid,c:Math.round((r.left-g.left)/g.cs)+1,r:Math.max(1,Math.round((r.top-g.top)/g.rs)+1)};
     });
   });
+}
+function catItems(cat){
+  const labels=[...new Set(D[cat].items.map(i=>i[0]))];
+  const saved=(catOrder[cat]||[]).filter(l=>labels.includes(l));
+  return saved.concat(labels.filter(l=>!saved.includes(l)));
 }
 function bindDrag(el,id,zone,onTap,onDrop,onDropZone){
   el.dataset.dk=id; el.dataset.dz=zone;
